@@ -86,14 +86,14 @@ final class LoopbackVerify {
         switchOnce(c, true, true);
         Vec3 firstWorker = c.computeOnClient(mc -> worker().position());
         phase(c, true, false, null, fault);
-        phase(c, true, true, firstWorker, fault);
         exercise(c, true);
+        phase(c, true, true, firstWorker, fault);
 
         switchOnce(c, false, false);
         Vec3 firstHost = c.computeOnClient(mc -> mc.player.position());
         phase(c, false, false, null, fault);
-        phase(c, false, true, firstHost, fault);
         exercise(c, false);
+        phase(c, false, true, firstHost, fault);
 
         int count = c.computeOnClient(mc -> Control.switches);
         boolean next = true;
@@ -129,19 +129,31 @@ final class LoopbackVerify {
             return delta.horizontalDistanceSqr() < .1 ? 0f
                 : (float) Math.toDegrees(Math.atan2(-delta.x, delta.z)) + (back ? 180f : 0f);
         });
+        float intended = heading + (back ? 180 : 0);
+        var guide = c.computeOnClient(mc -> {
+            var w = worker();
+            return new WalkProbe.Guide(WalkProbe.route(guest ? w.terrain() : mc.level,
+                guest ? w.terrain()::hasChunk : mc.level::hasChunk, p0, own(mc, !guest), intended, destination));
+        });
+        PlanD.LOG.info("D_TCP ROUTE who={} key={} start={} endpoint={} waypoints={}",
+            guest ? GUEST : HOST, back ? "S" : "W", p0, guide.endpoint(), guide.waypointCount());
         var local = new WalkProbe.Track(p0);
         var serverTrack = new WalkProbe.Track[1];
         boolean jumping = false;
+        int stall = 0;
+        Vec3 last = p0;
         long heldAt = System.nanoTime();
         input.holdKey(key);
         try {
             do {
                 check(fault);
                 float desired = heading;
+                boolean useRoute = guide.waypointCount() > 0 && stall < 3;
                 var steer = c.computeOnClient(mc -> {
                     if (Control.active() != guest || !key.apply(mc.options).isDown())
                         throw new AssertionError("continuous key released or went to wrong player");
                     Vec3 p = own(mc, guest), other = own(mc, !guest);
+                    if (useRoute) return guide.steer(p, back, desired);
                     float goal = desired;
                     if (back && destination != null && p.horizontal().distanceTo(destination.horizontal()) > 1) {
                         Vec3 d = destination.subtract(p);
@@ -161,8 +173,11 @@ final class LoopbackVerify {
                     input.holdKey(o -> o.keyJump);
                     jumping = true;
                 }
-                c.waitTicks(6);
-                local.accept(c.computeOnClient(mc -> own(mc, guest)));
+                c.waitTicks(3);
+                Vec3 now = c.computeOnClient(mc -> own(mc, guest));
+                stall = now.horizontal().distanceTo(last.horizontal()) < .06 ? stall + 1 : 0;
+                last = now;
+                local.accept(now);
                 Vec3 remote = c.computeOnClient(mc -> remote(mc, guest));
                 if (remote != null) {
                     if (serverTrack[0] == null) serverTrack[0] = new WalkProbe.Track(remote);
