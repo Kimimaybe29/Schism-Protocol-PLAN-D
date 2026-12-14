@@ -2,6 +2,16 @@ package io.github.kimimaybe29.schismd;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.Direction;
+import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.network.*;
 import net.minecraft.network.chat.Component;
@@ -22,6 +32,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.Arrays;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 
@@ -43,6 +54,13 @@ final class Worker {
     private float yaw, pitch, health = 20;
     private Vec3 position = Vec3.ZERO, velocity = Vec3.ZERO;
     private PlanD.Heading heading;
+    private final ItemStack[] inventory = new ItemStack[36];
+    private int slot, food = 20, actionSequence, attackDelay;
+    private boolean creative, jumpWasDown;
+    private Input sentInput = Input.EMPTY;
+    private BlockPos breaking;
+    private Direction breakFace;
+    private float breakProgress;
 
     static Worker open(Minecraft client) {
         var main = client.getConnection();
@@ -70,6 +88,7 @@ final class Worker {
         this.owner = owner;
         this.registries = registries;
         terrain = new Terrain(registries);
+        Arrays.fill(inventory, ItemStack.EMPTY);
         // Reuse the *address* of the host's own integrated server, not the connection itself.
         link = Connection.connectToLocalServer(owner.getRemoteAddress());
     }
@@ -131,12 +150,15 @@ final class Worker {
             case ClientboundLoginPacket p -> {
                 entityId = p.playerId();
                 terrain.reset(p.commonPlayerSpawnInfo());
+                creative = p.commonPlayerSpawnInfo().gameType() == GameType.CREATIVE;
                 playing = true;
                 PlanD.LOG.info("PLAN D login: {} entity={} separateLink={}", NAME, entityId, link != owner);
             }
             case ClientboundRespawnPacket p -> {
                 terrain.reset(p.commonPlayerSpawnInfo());
+                creative = p.commonPlayerSpawnInfo().gameType() == GameType.CREATIVE;
                 positioned = loaded = onGround = false;
+                releaseControls();
                 order(null, 0);
             }
             case ClientboundPlayerPositionPacket p -> {
@@ -156,7 +178,23 @@ final class Worker {
             case ClientboundSectionBlocksUpdatePacket p -> p.runUpdates(terrain::update);
             case ClientboundChunkBatchFinishedPacket ignored -> link.send(new ServerboundChunkBatchReceivedPacket(4f));
             case ClientboundSetEntityMotionPacket p -> { if (p.id() == entityId) velocity = p.movement(); }
+            case ClientboundContainerSetContentPacket p -> {
+                if (p.containerId() == 0) for (int i = 9; i < Math.min(p.items().size(), 45); i++)
+                    inventory[menuToInventory(i)] = p.items().get(i).copy();
+            }
+            case ClientboundContainerSetSlotPacket p -> {
+                int i = p.getSlot();
+                if (p.getContainerId() == 0 && i >= 9 && i < 45)
+                    inventory[menuToInventory(i)] = p.getItem().copy();
+            }
+            case ClientboundSetPlayerInventoryPacket p -> {
+                if (p.slot() >= 0 && p.slot() < 36) inventory[p.slot()] = p.contents().copy();
+            }
+            case ClientboundSetHeldSlotPacket p -> {
+                if (p.slot() >= 0 && p.slot() < 9) slot = p.slot();
+            }
             case ClientboundSetHealthPacket p -> {
+                food = p.getFood();
                 health = p.getHealth();
                 if (health <= 0) failure = "worker died";
             }
@@ -181,7 +219,11 @@ final class Worker {
         if (failure != null || client.isPaused()) return failure;
         if (!loaded && ++ticks > 1200) return "login or terrain timeout";
         if (playing) {
-            if (positioned) move();
+            if (positioned) {
+                boolean controlled = Control.active() && client.gui.screen() == null;
+                move(client, controlled);
+                mine(controlled && client.options.keyAttack.isDown());
+            }
             link.send(ServerboundClientTickEndPacket.INSTANCE);
         }
         return failure;
@@ -193,12 +235,31 @@ final class Worker {
         remaining = ticks;
     }
 
-    private void move() {
+    private void move(Minecraft mc, boolean controlled) {
         double x = position.x, y = position.y, z = position.z;
         var body = new AABB(x - .3, y, z - .3, x + .3, y + 1.8, z + .3);
-        double dx = velocity.x + (remaining > 0 ? heading.dx * .12 : 0);
-        double dy = Math.max(-3.92, (velocity.y - .08) * .98);
-        double dz = velocity.z + (remaining > 0 ? heading.dz * .12 : 0);
+        var opt = mc.options;
+        var control = controlled
+            ? new Input(opt.keyUp.isDown(), opt.keyDown.isDown(), opt.keyLeft.isDown(), opt.keyRight.isDown(),
+                opt.keyJump.isDown(), opt.keyShift.isDown(), opt.keySprint.isDown())
+            : Input.EMPTY;
+        if (!control.equals(sentInput)) {
+            sentInput = control;
+            link.send(new ServerboundPlayerInputPacket(control));
+        }
+        double forward = (control.forward() ? 1 : 0) - (control.backward() ? 1 : 0);
+        double sideways = (control.left() ? 1 : 0) - (control.right() ? 1 : 0);
+        Vec3 intended = new Vec3(sideways, 0, forward).normalize().yRot(-yaw * Mth.DEG_TO_RAD);
+        double speed = control.shift() ? .062 : control.sprint() ? .26 : .19;
+        if (!onGround) speed *= .75;
+        if (control.jump() && !jumpWasDown && onGround) velocity = velocity.with(Direction.Axis.Y, .42);
+        jumpWasDown = control.jump();
+        double dx = velocity.x + intended.x * speed + (remaining > 0 ? heading.dx * .12 : 0);
+        double dy = onGround && velocity.y == 0 ? -.0784 : velocity.y;
+        double dz = velocity.z + intended.z * speed + (remaining > 0 ? heading.dz * .12 : 0);
+        // This viewport only projects entities inside the host's streamed area.
+        if (controlled && mc.player != null && new Vec3(x + dx, mc.player.getY(), z + dz)
+                .distanceToSqr(mc.player.position()) > 32 * 32) dx = dz = 0;
         var blocks = terrain.shapes(body.expandTowards(dx, dy, dz));
         if (blocks == null) return;
         if (!loaded) {
@@ -213,12 +274,92 @@ final class Worker {
         boolean wall = Math.abs(rx - dx) > 1e-7 || Math.abs(rz - dz) > 1e-7;
         position = position.add(rx, ry, rz);
         double drag = onGround ? .546 : .91;
-        velocity = new Vec3(wall ? 0 : velocity.x * drag, dy == ry ? dy : 0, wall ? 0 : velocity.z * drag);
+        velocity = new Vec3(wall ? 0 : velocity.x * drag, dy == ry ? Math.max(-3.92, (dy - .08) * .98) : 0, wall ? 0 : velocity.z * drag);
         if (remaining > 0 && --remaining == 0) heading = null;
         steps++;
-        link.send(new ServerboundMovePlayerPacket.Pos(position, onGround, wall));
+        link.send(new ServerboundMovePlayerPacket.PosRot(position.x, position.y, position.z, yaw, pitch, onGround, wall));
     }
 
+    private static int menuToInventory(int i) { return i >= 36 ? i - 36 : i; }
+
+    void turn(double dx, double dy) {
+        yaw = Mth.wrapDegrees(yaw + (float) dx * .15f);
+        pitch = Mth.clamp(pitch + (float) dy * .15f, -90f, 90f);
+    }
+
+    void orientProjection(Entity e) {
+        e.setYRot(yaw); e.setXRot(pitch);
+        e.yRotO = yaw; e.xRotO = pitch;
+    }
+
+    void selectSlot(int index) {
+        if (index == slot || !loaded) return;
+        abortBreak();
+        slot = index;
+        link.send(new ServerboundSetCarriedItemPacket(index));
+    }
+
+    void releaseControls() {
+        if (link.isConnected() && loaded) {
+            abortBreak();
+            if (!sentInput.equals(Input.EMPTY)) link.send(new ServerboundPlayerInputPacket(Input.EMPTY));
+        }
+        sentInput = Input.EMPTY;
+        jumpWasDown = false;
+        breaking = null;
+        breakProgress = 0;
+    }
+
+    private void action(ServerboundPlayerActionPacket.Action action, BlockPos pos, Direction face) {
+        link.send(new ServerboundPlayerActionPacket(action, pos, face, ++actionSequence));
+    }
+
+    private void abortBreak() {
+        if (breaking == null) return;
+        action(ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK, breaking, breakFace);
+        breaking = null;
+        breakProgress = 0;
+    }
+
+    private void mine(boolean held) {
+        if (!loaded || !held) {
+            if (breaking != null) abortBreak();
+            attackDelay = 0;
+            return;
+        }
+        if (attackDelay > 0) { attackDelay--; return; }
+        Vec3 eye = position.add(0, 1.62, 0);
+        BlockHitResult hit = terrain.clip(new ClipContext(eye, eye.add(Vec3.directionFromRotation(pitch, yaw).scale(4.5)),
+            ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, CollisionContext.empty()));
+        if (hit.getType() != HitResult.Type.BLOCK) { abortBreak(); return; }
+        BlockPos pos = hit.getBlockPos();
+        var state = terrain.getBlockState(pos);
+        float hardness = state.getDestroySpeed(terrain, pos);
+        if (hardness < 0 || state.isAir()) { abortBreak(); return; }
+        if (!pos.equals(breaking)) {
+            abortBreak();
+            action(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, pos, hit.getDirection());
+            if (creative || hardness == 0) { attackDelay = 5; return; }
+            breaking = pos.immutable();
+            breakFace = hit.getDirection();
+        }
+        ItemStack tool = inventory[slot];
+        boolean proper = !state.requiresCorrectToolForDrops() || tool.isCorrectToolForDrops(state);
+        breakProgress += tool.getDestroySpeed(state) / hardness / (proper ? 30 : 100) / (onGround ? 1 : 5);
+        if (breakProgress >= 1) {
+            action(ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK, breaking, breakFace);
+            breaking = null;
+            breakProgress = 0;
+            attackDelay = 5;
+        }
+    }
+
+    int entityId() { return entityId; }
+    int selectedSlot() { return slot; }
+    ItemStack item(int index) { return inventory[index]; }
+    float health() { return health; }
+    int food() { return food; }
+    float progress() { return Math.min(1, breakProgress); }
     boolean ready() { return loaded && failure == null; }
     boolean grounded() { return onGround; }
     int steps() { return steps; }

@@ -73,6 +73,7 @@ public final class PlanD implements ClientModInitializer {
     }
 
     static void stop(String reason) {
+        Control.restore(Minecraft.getInstance());
         Worker old = worker;
         worker = null;
         lastState = reason;
@@ -83,6 +84,7 @@ public final class PlanD implements ClientModInitializer {
         if (worker == null) return;
         try {
             String problem = worker.tick(client);
+            Control.tick(client);
             if (problem != null) {
                 LOG.warn("Worker ended: {}", problem);
                 stop(problem);

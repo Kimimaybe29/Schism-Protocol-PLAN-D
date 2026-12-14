@@ -1,89 +1,32 @@
 # Schism Protocol · PLAN D
 
-**One window. Two real game connections.** An experimental Fabric client mod for
-Minecraft Java 26.3. The visible player keeps normal controls. A second player,
-`SchismWorkerD`, consumes its own packets and moves without a second window,
-renderer, world renderer, full client, JVM, login credential, or Node runtime.
+一个窗口，两条真实连接。PLAN D 是 **Minecraft Java 26.3 / Fabric** 的离线实验版。普通客户端负责显示；第二名玩家 `SchismWorkerD` 通过独立的游戏协议连接进入同一个单人世界，不启动第二个窗口、完整客户端或 JVM。
 
-This is a **single-player / private integrated-world prototype**, not an online
-account switcher. It deliberately refuses remote servers, LAN-hosted worlds,
-authentication requests and server transfers. It does not open a TCP port. No
-account is created. It only works while the owner remains in the same world,
-and simulation pauses with the game.
+仅支持**未向局域网开放的单人世界**。不支持服务器登录、迁移或账号认证，不监听 TCP 端口。请在新建测试世界使用，后台玩家会留下正常的玩家存档。
 
-## 使用方法
+## 玩法
 
-1. 使用 Java 25、Minecraft Java **26.3**、Fabric Loader **0.20.1**（或兼容更新版本）以及 Fabric API **0.166.2+26.3**，把 `build/libs/schism-plan-d-0.1.0+26.3.jar` 放进单独测试实例的 `mods`。
-2. 新建一个用来测试的**单人世界**，不要对局域网开放。这个实验会产生正常的玩家存档记录；不要用重要存档测试。无需安装 Tandem。
-3. 输入 `/schismd start`，然后用 `/schismd status` 查看进度。等到显示 `live` 后再下达移动指令。后台玩家会从该玩家的出生点或上次退出的位置出现，未必就在你旁边。
-4. 在平坦的安全区域试 `/schismd east 20`，后台玩家会向东走约 2.4 格。方向还包括 `north`、`south`、`west`，持续时间为 1–200 个游戏刻。新指令替换旧指令。
-5. `/schismd halt` 取消移动任务，不会暂停重力；`/schismd stop` 仅断开后台玩家。再次查看 `/schismd status` 可以看到退出原因。
+1. 使用 Java 25、Minecraft **26.3**、Fabric Loader **0.20.1** 和 Fabric API **0.166.2+26.3**。把 `build/libs/schism-plan-d-0.1.0+26.3.jar` 放进测试实例的 `mods`。
+2. 单人世界中按 **Ctrl+F6** 开连接管理，按 Enter 启动（或输入 `/schismd start`）。等 `/schismd status` 显示 `live`。
+3. **Z** 快速切换；**F6** 开选择器，F6 / 左右键选择，Enter 确认；**F3+F6** 选择后松开 F3 确认。后台玩家需要在前台能加载到的同一片区域。
+4. 接管后，用原版移动键、跳跃键和鼠标转头；瞄准并按住破坏键，由后台玩家发出正常的开始、取消、结束破坏数据包。数字键选物品，**E** 看该玩家的只读背包。切回主玩家时恢复原版视角和 HUD。
+5. **Ctrl+F6** 再按 Enter 断开后台玩家。也可切回主玩家后执行 `/schismd stop`。
 
-## What is headless here?
+## 实现与限制
 
-- `PlanD.java` registers local commands and schedules the worker once per visible
-  client tick. No key state is copied from the host.
-- `Worker.java` opens a **new** vanilla `Connection` to the integrated server's
-  existing in-process address, not a second reference to the host's connection.
-  Login, configuration, play, teleport acknowledgements, keep-alives, chunk
-  acknowledgements and player movement use 26.3 packet classes. A bounded queue
-  separates Netty callbacks from terrain and movement updates.
-- `Terrain.java` builds a worker-only cache of chunk sections from inbound packets.
-  It applies block changes and forgets unloaded chunks. The server's block map
-  and the visible client's chunks are not consulted for movement.
-- The worker shares registry definitions with the host. It uses a small gravity
-  model and vanilla voxel collision tests for a standing player. Missing terrain
-  delays movement; it is not treated as air. The actuation model is intentionally
-  small, **not** a complete replica of vanilla player physics.
+- **独立连接与地形**：后台玩家用独立的 vanilla `Connection`、独立的区块缓存、存活状态、位置和重力；共享注册表定义。没有从主玩家复制背包、位置或输入状态。
+- **同窗摄影机**：指向该玩家实际同步给主客户端的远端实体，不是质点或假人。仍复用主客户端收到的渲染区块；当前离开其加载范围就会切回，不提供跨维度、远距离流式画面。
+- **HUD/GUI**：显示后台连接的血量、食物、9 格快捷栏和已选格；背包只读，不支持拖拽/制作、箱子操作、状态效果层或第一人称手部渲染。全功能原版 HUD 只属于主玩家。
+- **移动/破坏**：方向相对鼠标视角，支持基础碰撞、跳跃和简化速度。破坏经原版服务器游戏模式处理。没有完整的流体、载具、鞘翅、上下台阶或潜行边缘物理；不保证整合包兼容。主游戏暂停时后台也暂停。
+- 此处“无头”指没有后台渲染，**不是**进程或崩溃隔离。默认使用私有集成服务器的内存传输，未实现在线模式。
 
-## Build and verify
+## 构建与验收
 
-From the repository root, with a JDK 25 on `PATH` and `JAVA_HOME` set:
+Windows 在项目根目录设置 JDK 25 的 `JAVA_HOME` 后：
 
 ```powershell
 .\gradlew.bat build
 .\gradlew.bat runVerify
 ```
 
-On Linux/macOS use `sh ./gradlew` instead of `.\gradlew.bat`. The first build may
-download the Gradle distribution, Fabric dependencies and Minecraft assets. Use
-`--offline` only once they are cached.
-
-`runVerify` runs a **real visible Minecraft client** and Fabric Client GameTest
-in `build/gametest/`. The verification entry point is gated by development mode
-and `schismd.selftest`. It creates a disposable integrated test world, invokes the
-same client commands as a player, checks for separate server players and
-listeners, creates a test platform, measures the worker's landing and horizontal
-movement on the server, then disconnects the worker and checks that the host
-stays connected. The test alone arranges terrain and teleports the worker;
-normal operation never writes directly to server state. A Gradle build alone
-does **not** count as a gameplay test.
-
-## Scope
-
-No independent login or public multiplayer, camera takeover, inventory
-automation, Baritone instance, pathfinding, full fluid/vehicle/sloped-terrain
-physics or third-party mod compatibility promise. Neither process nor crash
-isolation is provided. Use a new test world with simple solid terrain.
-
-## Verified 2026-12-14 · Windows / Java 25
-
-The commands `gradlew.bat --offline --no-daemon build` and
-`gradlew.bat --offline --no-daemon runVerify` both exited 0 with the versions above.
-The second run loaded the Fabric controller in an actual 26.3 client and
-completed the GameTest in a new, local flat world. Its assertions checked:
-
-| Observation | Result |
-| --- | --- |
-| Integrated server players | 2, with different UUIDs and connection listeners |
-| Worker position after a two-block drop | Y 242 → 240, server and worker both grounded |
-| Server displacement after `east 20` | +2.40 blocks X; Y stayed at 240 |
-| Controller at stop | Original host still connected; worker gone |
-| Additional rendered client | None; the worker created a network connection, not a second Minecraft runtime |
-
-This is **not** a measurement of an online server, account authentication,
-long-running stability, modpack compatibility or resource usage. Inspect
-`build/gametest/logs/latest.log` after a local run and look for all three
-`D_TEST` lines, including `D_TEST PASS: disconnect left host connected`.
-If you only see `BUILD SUCCESSFUL` without the markers, do not treat that as a
-successful gameplay check.
+缓存齐全时可以加 `--offline`。Linux/macOS 对应 `./gradlew`；图形运行需要桌面和 GPU。Fabric Dev GameTest 用项目内 `build/gametest/`，使用本地离线玩家，不碰正式存档，不需要开启局域网。测试的预备动作仅把两名玩家传送到附近自然地面并给后台玩家一把木铲，**不**直接修改测试方块。测试使用标准 Overworld 噪声生成器，固定种子 `20261214`，和平难度；观测原版服务端存活、摄像机、显示身份、快捷键、移动、跳跃、选格、方块破坏者事件及退出。不要只用 Gradle 的构建成功字样判定游戏逻辑：查看 `build/upgrade-last.log`（自动运行记录）或 `build/gametest/logs/latest.log` 中的 `D_UPGRADE` 结果行。

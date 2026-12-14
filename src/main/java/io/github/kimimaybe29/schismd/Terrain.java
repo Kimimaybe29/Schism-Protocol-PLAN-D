@@ -7,6 +7,10 @@ import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.CommonPlayerSpawnInfo;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -20,7 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 /** Per-connection terrain only. No renderer, GPU buffers or access to the server's world. */
-final class Terrain {
+final class Terrain implements BlockGetter {
     private final PalettedContainerFactory factory;
     private final Map<Long, LevelChunkSection[]> chunks = new HashMap<>();
     private int bottom, sections;
@@ -59,6 +63,17 @@ final class Terrain {
             column[section].setBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15, state);
         }
     }
+
+    @Override public int getMinY() { return bottom; }
+    @Override public int getHeight() { return sections * 16; }
+    @Override public BlockEntity getBlockEntity(BlockPos pos) { return null; }
+    @Override public BlockState getBlockState(BlockPos pos) {
+        var column = chunks.get(ChunkPos.pack(pos));
+        int section = (pos.getY() - bottom) >> 4;
+        if (column == null || section < 0 || section >= sections) return Blocks.AIR.defaultBlockState();
+        return column[section].getBlockState(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15);
+    }
+    @Override public FluidState getFluidState(BlockPos pos) { return getBlockState(pos).getFluidState(); }
 
     // Missing terrain is not air. Wait for the correct worker chunk before advancing.
     List<VoxelShape> shapes(AABB swept) {

@@ -9,6 +9,7 @@
     "client": ["io.github.kimimaybe29.schismd.PlanD"],
     "fabric-client-gametest": ["io.github.kimimaybe29.schismd.Verify"]
   },
+  "mixins": ["schism-d.mixins.json"],
   "depends": {
     "minecraft": "26.3",
     "fabricloader": ">=0.20.1",
