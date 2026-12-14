@@ -1,0 +1,36 @@
+plugins { id 'net.fabricmc.fabric-loom' version '1.17.21' }
+group = 'io.github.kimimaybe29'
+version = '0.1.0+26.3'
+base { archivesName = 'schism-plan-d' }
+
+repositories { mavenCentral() }
+dependencies {
+    minecraft 'com.mojang:minecraft:26.3'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.166.2+26.3'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+processResources { filesMatching('fabric.mod.json') { expand version: project.version } }
+loom {
+    mods { schism_d { sourceSet sourceSets.main } }
+    runs {
+        client { client(); runDir 'run' }
+        verify {
+            client()
+            runDir 'build/gametest'
+            vmArg '-Dfabric.client.gametest'
+            vmArg '-Dfabric.client.gametest.modid=schism_d'
+            vmArg '-Dschismd.selftest=true'
+            vmArg '-Xmx2304m'
+        }
+    }
+}
+
+tasks.named('runVerify') {
+    timeout = java.time.Duration.ofMinutes(4)
+}

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "schism_d",
+  "name": "Schism Protocol - PLAN D",
+  "version": "${version}",
+  "description": "One visible client and a packet-driven headless player in your own integrated world.",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["io.github.kimimaybe29.schismd.PlanD"],
+    "fabric-client-gametest": ["io.github.kimimaybe29.schismd.Verify"]
+  },
+  "depends": {
+    "minecraft": "26.3",
+    "fabricloader": ">=0.20.1",
+    "fabric-api": "*",
+    "java": ">=25"
+  }
+}

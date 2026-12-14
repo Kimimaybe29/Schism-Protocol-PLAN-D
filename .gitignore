@@ -1,0 +1,11 @@
+/.gradle/
+/build/
+/run/
+/logs/
+/.idea/
+/out/
+*.iml
+*.log
+*.hprof
+*.jfr
+hs_err_pid*
