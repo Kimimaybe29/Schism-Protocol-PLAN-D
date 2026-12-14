@@ -1,3 +1,5 @@
+此为实验性的溜溜梅许愿项目，不建议用于生产环境
+
 # Schism Protocol · PLAN D
 
 一个窗口，两条真实连接。PLAN D 是 **Minecraft Java 26.3 / Fabric** 的离线实验版。普通客户端负责显示；第二名玩家 `SchismWorkerD` 通过独立的游戏协议连接进入同一个单人世界，不启动第二个窗口、完整客户端或 JVM。
