@@ -48,3 +48,18 @@ Windows 在项目根目录设置 JDK 25 的 `JAVA_HOME` 后：
 测试通过确定性视角设置瞄准，再实测鼠标按钮。未验证物理鼠标移动、
 跨维度渲染、后台全功能原版界面或线上玩法。完整运行日志在本地
 `build/upgrade-last.log`，单独验收行在 `build/upgrade-pass-summary.log`。
+
+## 实机日志摘录（2026-12-14）
+
+Minecraft 26.3 / Fabric，Windows，默认 Overworld，种子 `20261214`。摘自本地 `build/upgrade-pass-summary.log`，省略线程前缀并适度缩短字段。
+
+```text
+04:40:48 D_UPGRADE worker: shovel selected; independent motion=0.57, jump>0.2; player block-break event by worker at (12,67,44)
+04:40:55 D_UPGRADE host native movement and independent break confirmed at (12,67,45)
+04:42:46 D_UPGRADE switch=16 target=host elapsed=120s
+04:42:46 D_UPGRADE PASS seconds=120.0936388 serverTicks=2402 switches=16 stillTogether=true
+04:42:46 D_UPGRADE PASS: stop left host connected
+BUILD SUCCESSFUL in 2m 29s
+```
+
+无头玩家的镜头和 HUD 经过切换检查，背包为只读。挖掘经正常攻击输入触发；测试用确定性朝向对准目标，没有验证物理鼠标移动。
