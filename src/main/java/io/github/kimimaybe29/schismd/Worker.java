@@ -28,9 +28,15 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.Shapes;
 
+import io.github.kimimaybe29.schismd.mixins.MoveEntityId;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.util.Locale;
 import java.util.Arrays;
 import java.util.UUID;
@@ -43,6 +49,17 @@ import java.util.concurrent.ArrayBlockingQueue;
  */
 final class Worker {
     static final String NAME = "SchismWorkerD";
+    static final String LOOPBACK_HOST = "SchismD1";
+    static final String LOOPBACK_WORKER = "SchismD2";
+    static final String LOOPBACK_ENDPOINT = "127.0.0.1:25565";
+    private final String name;
+    private final boolean tcp;
+    private volatile int compressionThreshold = -1;
+    private final int hostEntity;
+    private final VecDeltaCodec hostMonitor = new VecDeltaCodec();
+    private boolean hostMonitored;
+    private long hostUpdates;
+    private ResourceKey<Level> dimension;
     private final Connection owner;
     private final Connection link;
     private final RegistryAccess registries;
@@ -62,21 +79,37 @@ final class Worker {
     private Direction breakFace;
     private float breakProgress;
 
+    static boolean literalLoopback(SocketAddress addr) {
+        return addr instanceof InetSocketAddress inet && inet.getPort() == 25565
+            && inet.getAddress() != null && inet.getAddress().getHostAddress().equals("127.0.0.1");
+    }
+
+    static boolean approvedTcpHost(Minecraft client) {
+        var main = client.getConnection();
+        return main != null && client.getSingleplayerServer() == null
+            && main.getServerData() != null && LOOPBACK_ENDPOINT.equals(main.getServerData().ip)
+            && literalLoopback(main.getConnection().getRemoteAddress())
+            && LOOPBACK_HOST.equals(main.getLocalGameProfile().name())
+            && LOOPBACK_HOST.equals(client.getUser().getName());
+    }
+
     static Worker open(Minecraft client) {
         var main = client.getConnection();
+        if (main == null || client.player == null || client.level == null)
+            throw new IllegalStateException("join a supported world first");
         var integrated = client.getSingleplayerServer();
-        if (main == null || client.player == null || client.level == null || integrated == null
-                || integrated.isPublished() || !main.getConnection().isMemoryConnection()) {
-            throw new IllegalStateException("only a private, non-LAN integrated world is supported");
-        }
-        if (main.getOnlinePlayers().stream().anyMatch(p -> NAME.equalsIgnoreCase(p.getProfile().name()))) {
+        boolean tcp = !main.getConnection().isMemoryConnection();
+        if (tcp ? !approvedTcpHost(client) : integrated == null || integrated.isPublished())
+            throw new IllegalStateException("only private integrated worlds or offline SchismD1 at literal " + LOOPBACK_ENDPOINT);
+        String name = tcp ? LOOPBACK_WORKER : NAME;
+        if (main.getOnlinePlayers().stream().anyMatch(p -> name.equalsIgnoreCase(p.getProfile().name())))
             throw new IllegalStateException("worker name already connected");
-        }
-        var worker = new Worker(main.getConnection(), client.level.registryAccess());
+        var worker = new Worker(main.getConnection(), client.level.registryAccess(), tcp, name, client.player.getId());
         try {
-            worker.link.initiateServerboundPlayConnection("local", 0, worker.listener(ClientLoginPacketListener.class));
-            var id = UUID.nameUUIDFromBytes(("OfflinePlayer:" + NAME).getBytes(StandardCharsets.UTF_8));
-            worker.link.send(new ServerboundHelloPacket(NAME, id));
+            worker.link.initiateServerboundPlayConnection(tcp ? "127.0.0.1" : "local", tcp ? 25565 : 0,
+                worker.listener(ClientLoginPacketListener.class));
+            var id = UUID.nameUUIDFromBytes(("OfflinePlayer:" + name).getBytes(StandardCharsets.UTF_8));
+            worker.link.send(new ServerboundHelloPacket(name, id));
             return worker;
         } catch (RuntimeException error) {
             worker.close("startup failed");
@@ -84,13 +117,21 @@ final class Worker {
         }
     }
 
-    private Worker(Connection owner, RegistryAccess registries) {
+    private Worker(Connection owner, RegistryAccess registries, boolean tcp, String name, int hostEntity) {
         this.owner = owner;
         this.registries = registries;
+        this.tcp = tcp;
+        this.name = name;
+        this.hostEntity = hostEntity;
         terrain = new Terrain(registries);
         Arrays.fill(inventory, ItemStack.EMPTY);
-        // Reuse the *address* of the host's own integrated server, not the connection itself.
-        link = Connection.connectToLocalServer(owner.getRemoteAddress());
+        if (tcp) {
+            // A separate normal vanilla TCP connection, no secrets or shared channel.
+            link = Connection.connectToServer(new InetSocketAddress(InetAddress.ofLiteral("127.0.0.1"), 25565),
+                net.minecraft.server.network.EventLoopGroupHolder.remote(false), null);
+        } else {
+            link = Connection.connectToLocalServer(owner.getRemoteAddress());
+        }
     }
 
     /** Each listener implements only the packet callbacks, leaving protocol defaults intact.
@@ -100,7 +141,14 @@ final class Worker {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (self, method, args) -> {
             if (method.isDefault()) return InvocationHandler.invokeDefault(self, method, args);
             if (args != null && args.length == 1 && args[0] instanceof Packet<?> packet) {
-                if (!inbox.offer(packet)) failure = "inbound packet budget exceeded";
+                if (packet instanceof ClientboundLoginCompressionPacket p && tcp) {
+                    // The next frame may already be compressed: switch before the decoder advances.
+                    link.setupCompression(p.getCompressionThreshold(), false);
+                    compressionThreshold = p.getCompressionThreshold();
+                } else if (packet instanceof ClientboundHelloPacket && tcp) {
+                    // Never respond with authentication material, and let the owner tick close safely.
+                    failure = "online authentication required; offline worker refuses";
+                } else if (!inbox.offer(packet)) failure = "inbound packet budget exceeded";
                 return null;
             }
             return switch (method.getName()) {
@@ -131,13 +179,23 @@ final class Worker {
             case ClientboundCookieRequestPacket p -> link.send(new ServerboundCookieResponsePacket(p.key(), null));
             case ClientboundKeepAlivePacket p -> link.send(new ServerboundKeepAlivePacket(p.getId()));
             case ClientboundPingPacket p -> link.send(new ServerboundPongPacket(p.getId()));
-            case ClientboundLoginFinishedPacket ignored -> {
+            case ClientboundLoginFinishedPacket p -> {
+                if (!name.equals(p.gameProfile().name())) {
+                    failure = "unexpected profile from server";
+                    return;
+                }
                 link.setupInboundProtocol(ConfigurationProtocols.CLIENTBOUND, listener(ClientConfigurationPacketListener.class));
                 link.send(ServerboundLoginAcknowledgedPacket.INSTANCE);
                 link.setupOutboundProtocol(ConfigurationProtocols.SERVERBOUND);
                 link.send(new ServerboundClientInformationPacket(ClientInformation.createDefault()));
             }
-            case ClientboundSelectKnownPacks p -> link.send(new ServerboundSelectKnownPacks(p.knownPacks()));
+            case ClientboundSelectKnownPacks p -> link.send(new ServerboundSelectKnownPacks(tcp
+                ? p.knownPacks().stream().filter(net.minecraft.server.packs.repository.KnownPack::isVanilla).toList()
+                : p.knownPacks()));
+            case ClientboundResourcePackPushPacket p -> {
+                link.send(new ServerboundResourcePackPacket(p.id(), ServerboundResourcePackPacket.Action.DECLINED));
+                if (p.required()) failure = "required resource pack unsupported for the headless worker";
+            }
             case ClientboundFinishConfigurationPacket ignored -> {
                 var buffers = RegistryFriendlyByteBuf.decorator(registries);
                 link.setupInboundProtocol(GameProtocols.CLIENTBOUND_TEMPLATE.bind(buffers), listener(ClientGamePacketListener.class));
@@ -148,14 +206,20 @@ final class Worker {
                 }));
             }
             case ClientboundLoginPacket p -> {
+                if (tcp && p.onlineMode()) {
+                    failure = "online-mode server is not supported";
+                    return;
+                }
                 entityId = p.playerId();
                 terrain.reset(p.commonPlayerSpawnInfo());
+                dimension = p.commonPlayerSpawnInfo().dimension();
                 creative = p.commonPlayerSpawnInfo().gameType() == GameType.CREATIVE;
                 playing = true;
-                PlanD.LOG.info("PLAN D login: {} entity={} separateLink={}", NAME, entityId, link != owner);
+                PlanD.LOG.info("PLAN D login: {} entity={} separateLink={} transport={} compression={}", name, entityId, link != owner, tcp ? "tcp" : "memory", compressionThreshold);
             }
             case ClientboundRespawnPacket p -> {
                 terrain.reset(p.commonPlayerSpawnInfo());
+                dimension = p.commonPlayerSpawnInfo().dimension();
                 creative = p.commonPlayerSpawnInfo().gameType() == GameType.CREATIVE;
                 positioned = loaded = onGround = false;
                 releaseControls();
@@ -171,6 +235,25 @@ final class Worker {
                 onGround = false;
                 positioned = true;
                 link.send(new ServerboundAcceptTeleportationPacket(p.id(), position.x, position.y, position.z, yaw, pitch));
+            }
+            case ClientboundAddEntityPacket p -> {
+                if (p.getId() == hostEntity) seenHost(new Vec3(p.getX(), p.getY(), p.getZ()));
+            }
+            case ClientboundMoveEntityPacket p -> {
+                if (hostMonitored && p.hasPosition() && ((MoveEntityId) p).schismEntityId() == hostEntity)
+                    seenHost(p.getPositionDelta().decode(hostMonitor).endPosition());
+            }
+            case ClientboundEntityPositionSyncPacket p -> {
+                if (p.id() == hostEntity) seenHost(p.position().endPosition());
+            }
+            case ClientboundTeleportEntityPacket p -> {
+                if (hostMonitored && p.id() == hostEntity) {
+                    var current = new PositionMoveRotation(hostMonitor.getBase(), Vec3.ZERO, 0, 0);
+                    seenHost(PositionMoveRotation.calculateAbsolute(current, p.change(), p.relatives()).position());
+                }
+            }
+            case ClientboundRemoveEntitiesPacket p -> {
+                if (p.entityIds().contains(hostEntity)) hostMonitored = false;
             }
             case ClientboundLevelChunkWithLightPacket p -> terrain.load(p);
             case ClientboundForgetLevelChunkPacket p -> terrain.forget(p.pos());
@@ -204,8 +287,8 @@ final class Worker {
 
     String tick(Minecraft client) {
         var server = client.getSingleplayerServer();
-        if (server == null || server.isPublished() || client.getConnection() == null
-                || client.getConnection().getConnection() != owner) return "host world closed or published";
+        if (client.getConnection() == null || client.getConnection().getConnection() != owner
+                || (tcp ? !approvedTcpHost(client) : server == null || server.isPublished())) return "host world closed or changed";
         if (!link.isConnected()) {
             link.handleDisconnection();
             return failure == null ? "disconnected" : failure;
@@ -259,7 +342,7 @@ final class Worker {
         double dz = velocity.z + intended.z * speed + (remaining > 0 ? heading.dz * .12 : 0);
         // This viewport only projects entities inside the host's streamed area.
         if (controlled && mc.player != null && new Vec3(x + dx, mc.player.getY(), z + dz)
-                .distanceToSqr(mc.player.position()) > 32 * 32) dx = dz = 0;
+                .distanceToSqr(mc.player.position()) > (tcp ? 56 * 56 : 32 * 32)) dx = dz = 0;
         var blocks = terrain.shapes(body.expandTowards(dx, dy, dz));
         if (blocks == null) return;
         if (!loaded) {
@@ -363,6 +446,23 @@ final class Worker {
         return hit.getType() == HitResult.Type.BLOCK ? hit.getBlockPos() : null;
     }
 
+    private void seenHost(Vec3 pos) {
+        hostMonitor.setBase(pos);
+        hostMonitored = true;
+        hostUpdates++;
+    }
+
+    Vec3 hostServerPosition() { return hostMonitored ? hostMonitor.getBase() : null; }
+    long hostUpdates() { return hostUpdates; }
+    ResourceKey<Level> dimension() { return dimension; }
+    Terrain terrain() { return terrain; }
+    void aim(float y, float x) {
+        yaw = Mth.wrapDegrees(y);
+        pitch = Mth.clamp(x, -90f, 90f);
+    }
+
+    String name() { return name; }
+    int compressionThreshold() { return compressionThreshold; }
     int entityId() { return entityId; }
     int selectedSlot() { return slot; }
     ItemStack item(int index) { return inventory[index]; }
@@ -375,7 +475,7 @@ final class Worker {
     Vec3 position() { return position; }
     String status() {
         return String.format(Locale.ROOT, "%s %s (%.2f, %.2f, %.2f) ground=%s hp=%.1f chunks=%d ticks=%d task=%s/%d",
-            NAME, loaded ? "live" : playing ? "loading terrain" : "connecting",
+            name, loaded ? "live" : playing ? "loading terrain" : "connecting",
             position.x, position.y, position.z, onGround, health, terrain.size(), steps,
             heading == null ? "idle" : heading, remaining);
     }

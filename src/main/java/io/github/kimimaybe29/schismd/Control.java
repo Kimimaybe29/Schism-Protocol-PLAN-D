@@ -110,10 +110,10 @@ public final class Control {
         Worker worker = PlanD.requireWorker();
         var font = Minecraft.getInstance().font;
         int x = (out.guiWidth() - 180) / 2, y = out.guiHeight() - 24;
-        lastHud = Worker.NAME;
+        lastHud = worker.name();
         lastHudSwitch = switches;
         for (int i = 0; i < 9; i++) drawItem(out, worker.item(i), x + i * 20, y, worker.selectedSlot() == i);
-        out.text(font, String.format(java.util.Locale.ROOT, "%s  HP %.1f  Food %d", Worker.NAME, worker.health(), worker.food()), x, y - 13, 0xffe2f6fb);
+        out.text(font, String.format(java.util.Locale.ROOT, "%s  HP %.1f  Food %d", worker.name(), worker.health(), worker.food()), x, y - 13, 0xffe2f6fb);
         if (worker.progress() > 0) out.fill(x, y - 3, x + (int) (180 * worker.progress()), y - 1, 0xffffff90);
     }
 
@@ -195,7 +195,7 @@ public final class Control {
                 var p = Minecraft.getInstance().player;
                 String host = p == null ? "Host" : p.getName().getString();
                 out.centeredText(font, host, x - 58, y - 3, !target ? 0xff91e6ff : 0xff909090);
-                out.centeredText(font, Worker.NAME, x + 58, y - 3, target ? 0xff91e6ff : 0xff909090);
+                out.centeredText(font, PlanD.worker == null ? "Headless worker" : PlanD.worker.name(), x + 58, y - 3, target ? 0xff91e6ff : 0xff909090);
                 out.centeredText(font, debug ? "Release F3 to select" : "F6/arrows: choose   Enter: select", x, y + 14, 0xffdfdfdf);
             }
         }

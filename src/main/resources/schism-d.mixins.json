@@ -3,7 +3,7 @@
   "package": "io.github.kimimaybe29.schismd.mixins",
   "compatibilityLevel": "JAVA_25",
   "client": [
-    "InputHooks", "HostInputHooks", "HostMovementHooks", "MouseHooks", "HudHooks", "ViewHooks"
+    "MoveEntityId", "InputHooks", "HostInputHooks", "HostMovementHooks", "MouseHooks", "HudHooks", "ViewHooks"
   ],
   "injectors": { "defaultRequire": 1 }
 }

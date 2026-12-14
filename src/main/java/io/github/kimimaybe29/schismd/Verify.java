@@ -47,6 +47,10 @@ public final class Verify implements FabricClientGameTest {
 
     @Override public void runTest(ClientGameTestContext c) {
         if (!FabricLoader.getInstance().isDevelopmentEnvironment() || !Boolean.getBoolean("schismd.selftest")) return;
+        if (Boolean.getBoolean("schismd.liveLoopback")) {
+            LoopbackVerify.run(c);
+            return;
+        }
         try (var test = c.worldBuilder().setUseConsistentSettings(false).adjustSettings(ui -> {
             var preset = ui.getSettings().worldgenLoadContext().lookupOrThrow(Registries.WORLD_PRESET).getOrThrow(WorldPresets.NORMAL);
             ui.setWorldType(new WorldCreationUiState.WorldTypeEntry(preset));

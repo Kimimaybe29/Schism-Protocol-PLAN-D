@@ -55,6 +55,7 @@ final class Terrain implements BlockGetter {
 
     void forget(ChunkPos chunk) { chunks.remove(chunk.pack()); }
     int size() { return chunks.size(); }
+    boolean hasChunk(int x, int z) { return chunks.containsKey(ChunkPos.pack(x, z)); }
 
     void update(BlockPos pos, BlockState state) {
         var column = chunks.get(ChunkPos.pack(pos));

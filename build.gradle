@@ -1,6 +1,6 @@
 plugins { id 'net.fabricmc.fabric-loom' version '1.17.21' }
 group = 'io.github.kimimaybe29'
-version = '0.2.0+26.3'
+version = '0.3.0+26.3'
 base { archivesName = 'schism-plan-d' }
 
 repositories { mavenCentral() }
@@ -23,6 +23,17 @@ loom {
     mods { schism_d { sourceSet sourceSets.main } }
     runs {
         client { client(); runDir 'run' }
+        loopback {
+            client()
+            runDir 'build/loopback'
+            programArgs '--username', 'SchismD1'
+            vmArg '-Dfabric.client.gametest'
+            vmArg '-Dfabric.client.gametest.modid=schism_d'
+            vmArg '-Dschismd.selftest=true'
+            vmArg '-Dschismd.liveLoopback=true'
+            vmArg "-Dschismd.loopbackSmoke=${project.hasProperty('smoke')}"
+            vmArg '-Xmx2048m'
+        }
         verify {
             client()
             runDir 'build/gametest'
@@ -37,3 +48,5 @@ loom {
 tasks.named('runVerify') {
     timeout = java.time.Duration.ofMinutes(7)
 }
+
+tasks.named('runLoopback') { timeout = java.time.Duration.ofMinutes(9) }
