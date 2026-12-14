@@ -328,9 +328,7 @@ final class Worker {
             return;
         }
         if (attackDelay > 0) { attackDelay--; return; }
-        Vec3 eye = position.add(0, 1.62, 0);
-        BlockHitResult hit = terrain.clip(new ClipContext(eye, eye.add(Vec3.directionFromRotation(pitch, yaw).scale(4.5)),
-            ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, CollisionContext.empty()));
+        BlockHitResult hit = targetHit();
         if (hit.getType() != HitResult.Type.BLOCK) { abortBreak(); return; }
         BlockPos pos = hit.getBlockPos();
         var state = terrain.getBlockState(pos);
@@ -352,6 +350,17 @@ final class Worker {
             breakProgress = 0;
             attackDelay = 5;
         }
+    }
+
+    private BlockHitResult targetHit() {
+        Vec3 eye = position.add(0, 1.62, 0);
+        return terrain.clip(new ClipContext(eye, eye.add(Vec3.directionFromRotation(pitch, yaw).scale(4.5)),
+            ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, CollisionContext.empty()));
+    }
+
+    BlockPos targetBlock() {
+        BlockHitResult hit = targetHit();
+        return hit.getType() == HitResult.Type.BLOCK ? hit.getBlockPos() : null;
     }
 
     int entityId() { return entityId; }
